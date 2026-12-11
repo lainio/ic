@@ -63,7 +63,16 @@ func Open(path string, unlockKey []byte) (handle key.Handle, err error) {
 	backend := try.To1(newBackend(unlockKey))
 	data := try.To1(readRecord(path))
 	defer clear(data)
+	return restoreRecord(data, backend, nil)
+}
+
+func restoreRecord(data []byte, backend *enclave.Enclave,
+	expected []byte,
+) (_ key.Handle, err error) {
+	defer err2.Handle(&err, nil)
+
 	stored := try.To1(decodeRecord(data))
+	defer clear(stored.WrappedHandle)
 	try.To(preflight(backend, stored.WrappedHandle))
 
 	ok, restored := backend.IsKeyHandle(stored.WrappedHandle)
@@ -73,6 +82,9 @@ func Open(path string, unlockKey []byte) (handle key.Handle, err error) {
 	public := try.To1(restored.CBORPublicKey())
 	if !bytes.Equal(public, stored.PublicKey) {
 		return nil, errors.New("identity public key mismatch")
+	}
+	if expected != nil && !bytes.Equal(public, expected) {
+		return nil, errors.New("identity pin mismatch")
 	}
 	return restored, nil
 }
@@ -106,19 +118,35 @@ func readRecord(path string) (_ []byte, err error) {
 	if !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("identity record changed while opening")
 	}
-	data := try.To1(io.ReadAll(io.LimitReader(file, maxRecordBytes+1)))
+	data, readErr := io.ReadAll(io.LimitReader(file, maxRecordBytes+1))
+	keep := false
+	defer func() {
+		if !keep {
+			clear(data)
+		}
+	}()
+	try.To(readErr)
 	closed = true
 	try.To(file.Close())
 	if len(data) > maxRecordBytes {
 		return nil, errors.New("identity record exceeds size limit")
 	}
+	keep = true
 	return data, nil
 }
 
 func decodeRecord(data []byte) (_ record, err error) {
+	if len(data) == 0 || len(data) > maxRecordBytes {
+		return record{}, errors.New("invalid identity record size")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var stored record
+	defer func() {
+		if err != nil {
+			clear(stored.WrappedHandle)
+		}
+	}()
 	if decoder.Decode(&stored) != nil {
 		// Decoder errors may quote private input, including unknown field names.
 		return record{}, errors.New("invalid identity record JSON")
