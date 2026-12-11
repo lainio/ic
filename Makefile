@@ -7,6 +7,7 @@ PKG_NODE_CMD := github.com/lainio/ic/cmds/node
 PKG_NODE := github.com/lainio/ic/internal/nodeidentity
 PKG_HOP := github.com/lainio/ic/hop
 PKG_KEY := github.com/lainio/ic/key
+PKG_WALLET := github.com/lainio/ic/wallet/...
 PKG_CORE := github.com/lainio/ic/internal/core/...
 PKG_STORAGE := github.com/lainio/ic/storage/...
 PKG_INTERNAL := github.com/lainio/ic/internal/...
@@ -72,6 +73,9 @@ test_hop:
 
 test_key:
 	$(GO) test $(TEST_ARGS) $(PKG_KEY)
+
+test_wallet:
+	$(GO) test $(TEST_ARGS) $(PKG_WALLET)
 
 test_intro:
 	$(GO) test $(TEST_ARGS) $(PKG_INTRO)
