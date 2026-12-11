@@ -193,6 +193,15 @@ func readInvitation(tx storage.ReadTx, root, target key.Public,
 	if !found {
 		return Invitation{}, false, nil
 	}
+	return try.To1(decodeInvitation(raw, root, target)), true, nil
+}
+
+// Pure historical validation, without current invitation eligibility checks.
+func decodeInvitation(raw []byte, root, target key.Public,
+) (_ Invitation, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+
 	assert.SNotEmpty(raw, 0, ErrInvitationState)
 	assert.SShorter(raw, maxInvitationBytes+1, ErrInvitationState)
 
@@ -219,7 +228,7 @@ func readInvitation(tx storage.ReadTx, root, target key.Public,
 			!bytes.Equal(row.Recipient, target))
 	assert.That(audienceOK, ErrInvitationState)
 
-	return row, true, nil
+	return row, nil
 }
 
 func validInvitationBinding(

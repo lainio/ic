@@ -49,21 +49,47 @@ func readLocalHistoryV2(tx storage.ReadTx, root, local key.Public, alice bool,
 		return readPendingHistoryV2(attempt, root, local)
 	}
 
-	assert.That(len(raw) <= 2*MaxEstablishmentBytes+16, ErrEstablishment)
-	var record acceptedRecord
-	assert.That(wire.DecMode.Unmarshal(raw, &record) == nil &&
-		bytes.Equal(raw, try.To1(wire.Marshal(record))), ErrEstablishment)
+	record := try.To1(decodeHistoryRecord(raw))
 	if record.Version == 1 {
 		try.To(validateLegacyContactHistory(tx, root, local, alice))
 		return localHistoryV2{version: 1}, nil
 	}
 	assert.That(record.Version == 2, ErrEstablishment)
+	p := try.To1(verifyHistoryEvidenceV2(record, root, local, alice,
+		attempt, row, issued))
+	payload := acceptedPayloadV2(p, record.Request)
+	held = try.To1(readHistoryHolding(tx, 2, payload.RequestDigest))
+	firstUse, useSeen := try.To2(readUseHistoryV2(tx, payload, alice))
+	return localHistoryV2{version: 2, request: bytes.Clone(record.Request),
+		response: bytes.Clone(record.Response), binding: p,
+		accepted: true, held: held, firstUse: firstUse, useSeen: useSeen}, nil
+}
+
+func decodeHistoryRecord(raw []byte) (_ acceptedRecord, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+
+	assert.That(len(raw) <= 2*MaxEstablishmentBytes+16, ErrEstablishment)
+	var record acceptedRecord
+	assert.That(wire.DecMode.Unmarshal(raw, &record) == nil &&
+		bytes.Equal(raw, try.To1(wire.Marshal(record))), ErrEstablishment)
+	return record, nil
+}
+
+// The Node and Wallet share these pure checks. Operational holding and use
+// records remain the Node reader's responsibility, never archival inputs.
+func verifyHistoryEvidenceV2(record acceptedRecord, root, local key.Public,
+	alice bool, attempt []byte, row Invitation, issued bool,
+) (_ EstablishmentV2, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+
 	var request SignedEstablishmentV2
 	try.To(decodeEstablishmentCanonical(record.Request, &request))
 	target := local
 	if alice {
 		target = request.Payload.Target
-		assert.That(attempting && bytes.Equal(attempt, record.Request) &&
+		assert.That(bytes.Equal(attempt, record.Request) &&
 			bytes.Equal(request.Payload.Requester, local), ErrEstablishment)
 	}
 	request = try.To1(decodeEstablishmentV2(record.Request, root, target))
@@ -74,11 +100,7 @@ func readLocalHistoryV2(tx storage.ReadTx, root, local key.Public, alice bool,
 	}
 	payload := acceptedPayloadV2(p, record.Request)
 	try.To(verifyAcceptedV2(record.Response, payload))
-	held = try.To1(readHistoryHolding(tx, 2, payload.RequestDigest))
-	firstUse, useSeen := try.To2(readUseHistoryV2(tx, payload, alice))
-	return localHistoryV2{version: 2, request: bytes.Clone(record.Request),
-		response: bytes.Clone(record.Response), binding: p,
-		accepted: true, held: held, firstUse: firstUse, useSeen: useSeen}, nil
+	return p, nil
 }
 
 func readPendingHistoryV2(raw []byte, root, local key.Public,
