@@ -91,6 +91,21 @@ readability choice, not an optional stylistic preference.
   opportunities to use the err2 family. Explain significant exceptions.
   Passing tests and lint alone does not establish style compliance.
 
+- Use `err2.Handle` error handlers for failure-only cleanup, resource
+  release and compensation. Prefer this over separate deferred closures
+  that merely test the named error. Preserve the original error unless
+  cleanup requires additional error information. Use `err2.Err` where
+  appropriate for side-effect-only error handlers.
+
+- Retain ordinary `defer` for unconditional cleanup and resource release
+  that must also occur during unexpected panics. Preserve acquisition,
+  cleanup, rollback and error-handler ordering.
+
+- Use `err2.Catch` where appropriate at non-error-returning entry points,
+  including goroutine workers. Define how failures reach the supervisor
+  or test goroutine. Unexpected panics must not be silently swallowed;
+  specify an explicit panic-handling policy.
+
 Reference implementation style: owner review commit `6e708e2`.
 Apply these rules to new and modified code, not unrelated legacy code.
 
