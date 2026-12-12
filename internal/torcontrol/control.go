@@ -39,8 +39,8 @@ var (
 )
 
 // Client contains trusted local configuration, never candidate-selected paths.
-// Each operation owns an authenticated Unix connection and closes it. No Detach
-// is used; ADD_ONION creates a temporary local object, not live publication.
+// Generate and Match close their authenticated Unix connection; Start transfers
+// it to a Standby. No Detach is used. Offline objects are not live publication.
 type Client struct {
 	SocketPath string
 	CookiePath string
@@ -288,10 +288,17 @@ func (c controller) field(fields map[string][]byte, body []byte,
 	if separator == '+' {
 		assert.Equal(allowed, "onions/current", ErrReply)
 		assert.SLen(value, 0, ErrReply)
-		// After DEL_ONION our dedicated connection must have an empty list.
+		// Dedicated owners accept at most one ID. Callers distinguish exact
+		// presence from the empty list required after DEL_ONION.
 		line := try.To1(c.line(remaining))
 		defer clear(line)
-		assert.That(bytes.Equal(line, []byte(".")), ErrCleanup)
+		if !bytes.Equal(line, []byte(".")) {
+			try.To(validateHostname(append(bytes.Clone(line), []byte(".onion")...)))
+			fields[allowed] = bytes.Clone(line)
+			end := try.To1(c.line(remaining))
+			defer clear(end)
+			assert.That(bytes.Equal(end, []byte(".")), ErrReply)
+		}
 	}
 	return nil
 }
