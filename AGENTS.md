@@ -52,17 +52,61 @@ before making conclusions about existing code.
 - `err2` also allows automatic error propagation and annotation. It brings
   automatic and runtime configurable (CLI flags) errors traces
 
+### Mandatory err2 idioms
+
+The err2 family is the project's standard mechanism for error handling,
+validation and testing. Its use is an intentional architectural and
+readability choice, not an optional stylistic preference.
+
+- Use `try.To`, `try.To1`, `try.To2`, `try.To3` and their established
+  alternatives for ordinary error propagation. Do not introduce explicit
+  error branches whose sole purpose is propagation.
+
+- Use `try.Out*` and the error-handling DSL for localized error handling,
+  translation, filtering and exceptional cleanup where applicable.
+  Ensure every error-handling chain handles its remaining errors.
+
+- Express validation requirements using specific `assert` functions.
+  Prefer individual, meaningful assertions over compound conditional
+  error-return blocks. Use `assert.That` for predicates without a
+  suitable specialized assertion.
+
+- Keep recovery, compensation and synchronization visible; use scoped
+  `assert.Plain` only where needed. Do not add helper wrappers or generic
+  callbacks for style alone, or expand the assertion API.
+
+- Every adopting error-returning function and transaction callback must
+  have its own correctly scoped error-handling boundary. Preserve
+  rollback, cleanup order, error identity and unexpected panic behavior.
+
+- Centralize error translation with `err2.Handle` where errors share
+  the same semantic classification. Sanitize sensitive errors before
+  throwing them if diagnostic tracing could expose their contents.
+
+- Retain explicit control flow for genuine business decisions, expected
+  absence, state transitions and recovery logic. Do not introduce
+  unnecessary handlers merely to eliminate an `if` statement.
+
+- Before completing a task, review all new and modified code for missed
+  opportunities to use the err2 family. Explain significant exceptions.
+  Passing tests and lint alone does not establish style compliance.
+
+Reference implementation style: owner review commit `6e708e2`.
+Apply these rules to new and modified code, not unrelated legacy code.
+
 ## Go conventions
 
 Prefer `range` loops when semantics match, including integer ranges for
 fixed-count loops. Preserve deliberate loop behavior and owner review edits;
 do not perform unrelated modernization.
 
-- Prefer established `err2`, `try.To*` / `try.T*`, and specific `assert` idioms.
-  Error-returning callbacks own their named error and correct `err2.Handle`.
-  Keep recovery, compensation and synchronization visible; use scoped
-  `assert.Plain` only where needed. Do not add helper wrappers or generic
-  callbacks for style alone, or expand the assertion API.
+Use `errors.AsType` instead of `errors.As`. Example of the `gopls` warning:
+```go
+if errors.As(err, &tooLarge) {     ■ errors.As can be simplified using AsType[*http.MaxBytesError]
+```
+By using generics based `AsType` you can avoid temp variable. In the example
+`tooLarge`.
+
 - Use `defer assert.PushTester(t)()` in assertion-based tests.
   Report worker errors on the test goroutine; preserve deliberate panic/error
   and exact-sentinel tests. Work in small, tested behavioral increments.
