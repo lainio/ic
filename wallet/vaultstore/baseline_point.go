@@ -35,12 +35,10 @@ func (s *Store) ReadBaselineRecoveryState(ctx context.Context) (
 	_ wallet.BaselineRecoveryState, err error,
 ) {
 	var result wallet.BaselineRecoveryState
-	defer func() {
-		if err != nil {
-			result.Candidate.Clear()
-		}
-	}()
-	defer err2.Handle(&err, nil)
+	defer err2.Handle(&err, nil, func(err error) error {
+		result.Candidate.Clear()
+		return err
+	})
 	try.To(ctx.Err())
 	try.To(s.vault.View(func(tx storage.ReadTx) (err error) {
 		defer err2.Handle(&err, nil)
@@ -94,12 +92,10 @@ func readBaselineState(tx storage.ReadTx) (
 	_ wallet.BaselineRecoveryState, err error,
 ) {
 	var s wallet.BaselineRecoveryState
-	defer func() {
-		if err != nil {
-			s.Candidate.Clear()
-		}
-	}()
-	defer err2.Handle(&err, nil)
+	defer err2.Handle(&err, nil, func(err error) error {
+		s.Candidate.Clear()
+		return err
+	})
 	// Canonical envelope decoders remain the sole storage-format validators.
 	raw, found := try.To2(readBaselineRecord(tx, historyNamespace, historyKey))
 	if found {
