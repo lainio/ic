@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/lainio/err2"
+	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/core/wire"
 	"github.com/lainio/ic/storage"
@@ -78,17 +79,21 @@ func (s *Store) ReadIdentityMaterial() (
 	return result, found, nil
 }
 
-func decodeIdentityRecord(raw []byte) (wallet.IdentityMaterial, error) {
+func decodeIdentityRecord(raw []byte) (_ wallet.IdentityMaterial, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, func(error) error { return wallet.ErrCorruptIdentityMaterial })
+
+	assert.SNotEmpty(raw)
+	assert.SShorter(raw, maxIdentityRecordBytes+1)
+
 	var r identityRecord
-	if len(raw) == 0 || len(raw) > maxIdentityRecordBytes ||
-		wire.DecMode.Unmarshal(raw, &r) != nil {
-		return wallet.IdentityMaterial{}, wallet.ErrCorruptIdentityMaterial
-	}
-	canonical, err := wire.Marshal(r)
-	if err != nil || !bytes.Equal(canonical, raw) || r.Version != 1 ||
-		len(r.WrappedRecord) == 0 ||
-		len(r.WrappedRecord) > wallet.MaxIdentityMaterialBytes {
-		return wallet.IdentityMaterial{}, wallet.ErrCorruptIdentityMaterial
-	}
+	try.To(wire.DecMode.Unmarshal(raw, &r))
+	canonical := try.To1(wire.Marshal(r))
+
+	assert.That(bytes.Equal(canonical, raw))
+	assert.Equal(r.Version, 1)
+	assert.SNotEmpty(r.WrappedRecord)
+	assert.SShorter(r.WrappedRecord, wallet.MaxIdentityMaterialBytes+1)
+
 	return wallet.IdentityMaterial{WrappedRecord: r.WrappedRecord}, nil
 }

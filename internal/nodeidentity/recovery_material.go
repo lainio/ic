@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/lainio/err2"
+	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/key"
 )
@@ -21,10 +22,11 @@ func ReadRecoveryMaterial(path string, wrappingKey, expected []byte) (
 ) {
 	defer err2.Handle(&err, nil)
 	data := try.To1(readRecord(path))
-	if _, err := OpenRecoveryMaterial(data, wrappingKey, expected); err != nil {
-		clear(data)
-		return nil, err
-	}
+	try.Out1(OpenRecoveryMaterial(data, wrappingKey, expected)).
+		Handle(func(err error) error {
+			clear(data)
+			return err
+		})
 	return data, nil
 }
 
@@ -36,11 +38,14 @@ func ReadRecoveryMaterial(path string, wrappingKey, expected []byte) (
 func OpenRecoveryMaterial(data, wrappingKey, expected []byte) (
 	_ key.Handle, err error,
 ) {
+	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, func(error) error { return ErrRecoveryMaterial })
-	if len(expected) == 0 || len(expected) > 128 ||
-		len(data) == 0 || len(data) > MaxRecoveryMaterialBytes {
-		return nil, ErrRecoveryMaterial
-	}
+
+	assert.SNotEmpty(expected)
+	assert.SShorter(expected, 128+1)
+	assert.SNotEmpty(data)
+	assert.SShorter(data, MaxRecoveryMaterialBytes+1)
+
 	backend := try.To1(newBackend(wrappingKey))
 	return restoreRecord(data, backend, expected)
 }
