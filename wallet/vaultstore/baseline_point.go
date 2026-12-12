@@ -92,10 +92,14 @@ func readBaselineState(tx storage.ReadTx) (
 	_ wallet.BaselineRecoveryState, err error,
 ) {
 	var s wallet.BaselineRecoveryState
-	defer err2.Handle(&err, nil, func(err error) error {
-		s.Candidate.Clear()
-		return err
-	})
+	// This shared reader also serves the permission aggregate. Clear partial
+	// private material on failure, including unexpected decoder panics.
+	defer err2.Handle(&err,
+		err2.Err(func(error) { s.Candidate.Clear() }),
+		func(p any) {
+			s.Candidate.Clear()
+			panic(p)
+		})
 	// Canonical envelope decoders remain the sole storage-format validators.
 	raw, found := try.To2(readBaselineRecord(tx, historyNamespace, historyKey))
 	if found {
