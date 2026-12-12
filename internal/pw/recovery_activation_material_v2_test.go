@@ -218,6 +218,8 @@ func startOfflineTor(t *testing.T) *offlineTor {
 		match[1],
 	)
 	dir := t.TempDir()
+	torrc := filepath.Join(dir, "torrc")
+	try.To(os.WriteFile(torrc, nil, 0600))
 	try.To(os.Chmod(dir, 0700))
 	assert.That(len(filepath.Join(dir, "control")) < 104,
 		"private Unix control socket path is too long")
@@ -235,9 +237,9 @@ func startOfflineTor(t *testing.T) *offlineTor {
 		t.Context(),
 		path,
 		"--defaults-torrc",
-		"/dev/null",
+		torrc,
 		"-f",
-		"/dev/null",
+		torrc,
 		"--DataDirectory",
 		filepath.Join(dir, "data"),
 		"--ControlSocket",
