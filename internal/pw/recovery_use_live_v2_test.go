@@ -212,6 +212,8 @@ func exerciseRecoveryLiveFixture(t *testing.T, messages bool) {
 	if messages {
 		exerciseLiveRecoveryMessage(ctx, t, f, c)
 	}
+	// Complete cleanup before reporting success.
+	// Deferred cleanup protects premature exits (see beginning)
 	c.Close()
 	try.To(f.standby.Close())
 	stopServer()
