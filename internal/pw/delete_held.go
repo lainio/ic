@@ -8,6 +8,7 @@ import (
 	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/core/wire"
+	"github.com/lainio/ic/internal/recoveryuse"
 	"github.com/lainio/ic/key"
 	"github.com/lainio/ic/storage"
 	"github.com/lainio/ic/wallet"
@@ -93,6 +94,13 @@ func deleteHeldInTx(tx storage.WriteTx, root, local key.Public) (err error) {
 		if !saved.held {
 			return errHeldUnchanged
 		}
+
+		peer := saved.binding.Requester
+		if attempting {
+			peer = saved.binding.Target
+		}
+		try.To1(recoveryuse.CancelInTx(tx, root, local, peer))
+
 		return tx.Delete([]byte(heldKey))
 	}
 	assert.Nil(permission, ErrDeleteHeld)

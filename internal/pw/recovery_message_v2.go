@@ -31,9 +31,10 @@ type recoveryMessageV2 struct{ use *recoveryUseV2 }
 func newRecoveryMessageV2(u *recoveryUseV2) (_ *recoveryMessageV2, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	assert.NotNil(u, errRecoveryMessage)
-	assert.NotNil(u.permission, errRecoveryMessage)
-	assert.NotNil(u.permission.restore, errRecoveryMessage)
+	assert.That(u.original != nil ||
+		(u.permission != nil && u.permission.restore != nil), errRecoveryMessage)
 	return &recoveryMessageV2{use: u}, nil
 }
 
@@ -44,15 +45,17 @@ func (m *recoveryMessageV2) read(tx storage.ReadTx) (
 ) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	u := m.use
 	session := try.To1(u.read(tx, true))
 	assert.NotNil(session, errRecoveryMessage)
-	sender := bytes.Equal(u.permission.restore.local, u.binding.Initiator)
+	sender := bytes.Equal(u.node().local, u.binding.Initiator)
 	if sender {
 		assert.That(session.State == recoveryuse.Ready, errRecoveryMessage)
 	} else {
 		assert.That(session.State == recoveryuse.Seen, errRecoveryMessage)
 	}
+
 	digest := key.HashTagged(
 		recoverySessionDigestV2,
 		try.To1(
@@ -65,6 +68,7 @@ func (m *recoveryMessageV2) read(tx storage.ReadTx) (
 			u.binding.Initiator,
 		), Recipient: bytes.Clone(u.binding.Responder),
 		Session: digest[:]}
+
 	raw, found := try.To2(tx.Get([]byte(recoveryMessageKey)))
 	defer clear(raw)
 	if !found {
@@ -81,9 +85,10 @@ func (m *recoveryMessageV2) validateRecord(record recoveryMessageRecordV2,
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	assert.Equal(record.Version, 1, errRecoveryMessage)
 	try.To1(verifyRecoveryMessage(record.Envelope, b))
-	if !bytes.Equal(m.use.permission.restore.local, b.Sender) {
+	if !bytes.Equal(m.use.node().local, b.Sender) {
 		assert.SNotEmpty(record.Receipt, errRecoveryMessage)
 	}
 	if len(record.Receipt) != 0 {
@@ -101,9 +106,13 @@ func (m *recoveryMessageV2) snapshot() (
 	b recoveryMessageBindingV2, record *recoveryMessageRecordV2, err error,
 ) {
 	defer err2.Handle(&err, nil)
-	r := m.use.permission.restore
+
+	r := m.use.node()
+	try.To(m.use.inspectOriginal())
+
 	try.To(r.destination.View(func(tx storage.ReadTx) (err error) {
 		defer err2.Handle(&err, nil)
+
 		b, record = try.To2(m.read(tx))
 		return nil
 	}))
@@ -118,8 +127,9 @@ func (m *recoveryMessageV2) commit(ctx context.Context,
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	try.To(ctx.Err())
-	r := m.use.permission.restore
+	r := m.use.node()
 	binding := try.To1(wire.Marshal(b))
 	prior := try.To1(wire.Marshal(before))
 	defer clear(prior)
@@ -132,6 +142,7 @@ func (m *recoveryMessageV2) commit(ctx context.Context,
 	if bytes.Equal(raw, prior) {
 		try.To(r.destination.View(func(tx storage.ReadTx) (err error) {
 			defer err2.Handle(&err, nil)
+
 			currentBinding, current := try.To2(m.read(tx))
 			assert.That(bytes.Equal(binding,
 				try.To1(wire.Marshal(currentBinding))), errRecoveryMessage)
@@ -142,8 +153,10 @@ func (m *recoveryMessageV2) commit(ctx context.Context,
 		}))
 		return nil
 	}
+
 	try.To(r.destination.Update(func(tx storage.WriteTx) (err error) {
 		defer err2.Handle(&err, nil)
+
 		try.To(ctx.Err())
 		currentBinding, current := try.To2(m.read(tx))
 		assert.That(bytes.Equal(binding,
@@ -151,6 +164,7 @@ func (m *recoveryMessageV2) commit(ctx context.Context,
 		assert.That(bytes.Equal(prior,
 			try.To1(wire.Marshal(current))), errRecoveryMessage)
 		try.To(m.validateRecord(after, currentBinding))
+
 		try.To(tx.Put([]byte(recoveryMessageKey), raw))
 		try.To(ctx.Err())
 		return nil
@@ -166,9 +180,11 @@ func (m *recoveryMessageV2) Prepare(
 ) (_ []byte, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := m.use.permission.restore
+
+	r := m.use.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
 	try.To(validateRecoveryText(text))
 	assert.That(
@@ -183,11 +199,13 @@ func (m *recoveryMessageV2) Prepare(
 		try.To(m.commit(ctx, b, before, *before))
 		return bytes.Clone(before.Envelope), nil
 	}
+
 	p := recoveryMessagePayloadV2{Binding: b, Text: text}
 	sig := try.To1(signRecoveryUse(m.use.signer, recoveryMessagePurposeV2, p))
 	raw := try.To1(
 		wire.Marshal(signedRecoveryMessageV2{Payload: p, Signature: sig}),
 	)
+
 	after := recoveryMessageRecordV2{Version: 1, Envelope: raw}
 	try.To(m.commit(ctx, b, before, after))
 	return bytes.Clone(raw), nil
@@ -198,6 +216,7 @@ func (m *recoveryMessageV2) Prepare(
 func (m *recoveryMessageV2) observeService(ctx context.Context) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	s := m.use.standby
 	assert.NotNil(s, errRecoveryMessage)
 	assert.ThatNot(s.closed, errRecoveryMessage)
@@ -214,10 +233,13 @@ func (m *recoveryMessageV2) Accept(
 ) (_ []byte, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := m.use.permission.restore
+
+	r := m.use.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
+	assert.Nil(m.use.original, errRecoveryMessage)
 	assert.That(
 		bytes.Equal(r.local, m.use.binding.Responder),
 		errRecoveryMessage,
@@ -232,11 +254,13 @@ func (m *recoveryMessageV2) Accept(
 		try.To(m.commit(ctx, b, before, *before))
 		return bytes.Clone(before.Receipt), nil
 	}
+
 	p := recoveryReceiptFor(b, envelope)
 	sig := try.To1(signRecoveryUse(m.use.signer, recoveryReceiptPurposeV2, p))
 	receipt := try.To1(
 		wire.Marshal(signedRecoveryReceiptV2{Payload: p, Signature: sig}),
 	)
+
 	after := recoveryMessageRecordV2{
 		Version:  1,
 		Envelope: envelope,
@@ -252,9 +276,11 @@ func (m *recoveryMessageV2) ObserveReceipt(
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := m.use.permission.restore
+
+	r := m.use.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
 	assert.That(
 		bytes.Equal(r.local, m.use.binding.Initiator),
@@ -270,6 +296,7 @@ func (m *recoveryMessageV2) ObserveReceipt(
 	if len(before.Receipt) != 0 {
 		assert.That(bytes.Equal(receipt, before.Receipt), errRecoveryMessage)
 	}
+
 	after := *before
 	after.Receipt = receipt
 	try.To(m.commit(ctx, b, before, after))
@@ -282,10 +309,13 @@ func (m *recoveryMessageV2) Read(
 	ctx context.Context,
 ) (_ *recoveryMessageRecordV2, err error) {
 	defer err2.Handle(&err, nil)
-	r := m.use.permission.restore
+
+	r := m.use.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
+
 	_, record := try.To2(m.snapshot())
 	if bytes.Equal(r.local, m.use.binding.Responder) {
 		try.To(m.observeService(ctx))

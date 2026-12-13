@@ -17,11 +17,12 @@ import (
 	"github.com/lainio/ic/wallet"
 )
 
-// Trusted, development-only composition fixes one restored Node and selected
-// initiator. Every operation and Close borrows the restore owner's mutex.
+// Trusted development composition fixes a recovered participant or surviving
+// original initiator. Every operation and Close borrows its owner mutex.
 // No peer Node, Wallet read, request-selected key or active flag is available.
 type recoveryUseV2 struct {
 	permission    *permissionRecoveryV2
+	original      *recoveryUseLocalV2
 	initiatorRole wallet.Role
 	standby       *standbyActivationV2
 	signer        key.Handle
@@ -35,6 +36,7 @@ func newRecoveryUseV2(p *permissionRecoveryV2, initiator wallet.Role,
 ) (_ *recoveryUseV2, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	assert.NotNil(p, errRecoveryUse)
 	assert.NotNil(p.restore, errRecoveryUse)
 	assert.That(initiator == wallet.Requester || initiator == wallet.Target,
@@ -54,6 +56,7 @@ func newRecoveryUseV2(p *permissionRecoveryV2, initiator wallet.Role,
 	defer func() { clear(identity) }()
 	try.To(r.destination.View(func(tx storage.ReadTx) (err error) {
 		defer err2.Handle(&err, nil)
+
 		u.binding, u.evidence, identity = try.To3(u.localEvidence(tx, false))
 		// Authenticate any persisted local observation.
 		try.To1(u.read(tx, false))
@@ -72,7 +75,12 @@ func (u *recoveryUseV2) localEvidence(tx storage.ReadTx, permits bool) (
 ) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	if u.original != nil {
+		return u.originalEvidence(tx, permits)
+	}
+
+	r := u.node()
 	p := try.To1(readInactivePermission(tx))
 	assert.NotNil(p, errRecoveryUse)
 	h, m := try.To2(validateInactivePermission(tx, r.root, r.local, r.role, *p))
@@ -82,6 +90,7 @@ func (u *recoveryUseV2) localEvidence(tx storage.ReadTx, permits bool) (
 	assert.Equal(saved.version, uint8(2), errRecoveryUse)
 	assert.That(saved.accepted, errRecoveryUse)
 	try.To(noFirstUseV2(tx))
+
 	peer := saved.binding.Requester
 	if r.role == wallet.Requester {
 		peer = saved.binding.Target
@@ -93,6 +102,7 @@ func (u *recoveryUseV2) localEvidence(tx storage.ReadTx, permits bool) (
 		assert.That(p.State == recoveryApplied, errRecoveryUse)
 		assert.ThatNot(denied, errRecoveryUse)
 	}
+
 	initiator, responder := saved.binding.Requester, saved.binding.Target
 	if u.initiatorRole == wallet.Target {
 		initiator, responder = responder, initiator
@@ -110,6 +120,7 @@ func (u *recoveryUseV2) localEvidence(tx storage.ReadTx, permits bool) (
 		Target:    bytes.Clone(saved.binding.Target), AcceptedDigest: digest[:],
 		Initiator: bytes.Clone(initiator), Responder: bytes.Clone(responder),
 		Hostname: signed.Payload.ServiceID}
+
 	raw := try.To1(wire.Marshal([]any{h.Role, h.AcceptedRecord, h.Companion,
 		p.Assertion, m}))
 	defer clear(raw)
@@ -118,7 +129,7 @@ func (u *recoveryUseV2) localEvidence(tx storage.ReadTx, permits bool) (
 }
 
 func (u *recoveryUseV2) recordBinding() recoveryuse.Binding {
-	r := u.permission.restore
+	r := u.node()
 	peer := u.binding.Initiator
 	if bytes.Equal(peer, r.local) {
 		peer = u.binding.Responder
@@ -134,12 +145,13 @@ func (u *recoveryUseV2) read(tx storage.ReadTx, permits bool) (
 ) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	b, fingerprint, identity := try.To3(u.localEvidence(tx, permits))
 	defer clear(identity)
 	assert.That(bytes.Equal(fingerprint, u.evidence), errRecoveryUse)
 	assert.That(bytes.Equal(try.To1(wire.Marshal(b)),
 		try.To1(wire.Marshal(u.binding))), errRecoveryUse)
-	r := u.permission.restore
+	r := u.node()
 	record := try.To1(recoveryuse.Read(tx, r.root, r.local))
 	if record == nil {
 		return nil, nil
@@ -163,11 +175,14 @@ func (u *recoveryUseV2) read(tx storage.ReadTx, permits bool) (
 
 func (u *recoveryUseV2) snapshot() (_ *recoveryuse.Record, err error) {
 	defer err2.Handle(&err, nil)
+
+	try.To(u.inspectOriginal())
 	var record *recoveryuse.Record
 	try.To(
-		u.permission.restore.destination.View(
+		u.node().destination.View(
 			func(tx storage.ReadTx) (err error) {
 				defer err2.Handle(&err, nil)
+
 				record = try.To1(u.read(tx, true))
 				return nil
 			},
@@ -182,14 +197,17 @@ func (u *recoveryUseV2) commit(ctx context.Context, before *recoveryuse.Record,
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	try.To(ctx.Err())
-	return u.permission.restore.destination.Update(
+	return u.node().destination.Update(
 		func(tx storage.WriteTx) (err error) {
 			defer err2.Handle(&err, nil)
+
 			try.To(ctx.Err())
 			current := try.To1(u.read(tx, true))
 			assert.That(bytes.Equal(try.To1(wire.Marshal(current)),
 				try.To1(wire.Marshal(before))), errRecoveryUse)
+
 			try.To(recoveryuse.Put(tx, after))
 			// No outgoing bytes or success before commit admission.
 			try.To(ctx.Err())
@@ -201,17 +219,21 @@ func (u *recoveryUseV2) commit(ctx context.Context, before *recoveryuse.Record,
 func (u *recoveryUseV2) SendUse(ctx context.Context) (_ []byte, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	r := u.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
 	assert.That(bytes.Equal(r.local, u.binding.Initiator), errRecoveryUse)
+
 	before := try.To1(u.snapshot())
 	after := recoveryuse.Record{Version: 1, Binding: u.recordBinding()}
 	if before != nil {
 		assert.That(before.State == recoveryuse.Idle, errRecoveryUse)
 		after = *before
 	}
+
 	nonce := make([]byte, 32)
 	try.To1(rand.Read(nonce))
 	assert.ThatNot(bytes.Equal(nonce, after.PreviousNonce), errRecoveryUse)
@@ -225,6 +247,7 @@ func (u *recoveryUseV2) SendUse(ctx context.Context) (_ []byte, err error) {
 		wire.Marshal(signedRecoveryUseRequestV2{Payload: p, Signature: sig}),
 	)
 	try.To1(verifyRecoveryUseRequest(raw, u.binding))
+
 	after.State, after.Request = recoveryuse.Await, raw
 	try.To(u.commit(ctx, before, after))
 	return bytes.Clone(raw), nil
@@ -235,10 +258,13 @@ func (u *recoveryUseV2) RespondUse(ctx context.Context, request []byte) (
 ) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	r := u.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
+	assert.Nil(u.original, errRecoveryUse)
 	assert.That(bytes.Equal(r.local, u.binding.Responder), errRecoveryUse)
 	assert.SShorter(request, recoveryuse.MaxMessageBytes+1, errRecoveryUse)
 	request = bytes.Clone(request)
@@ -253,6 +279,7 @@ func (u *recoveryUseV2) RespondUse(ctx context.Context, request []byte) (
 		assert.ThatNot(bytes.Equal(p.Nonce, previous.Nonce), errRecoveryUse)
 		after.PreviousNonce = bytes.Clone(previous.Nonce)
 	}
+
 	assert.NotNil(u.standby, errRecoveryUse)
 	assert.ThatNot(u.standby.closed, errRecoveryUse)
 	try.To(u.standby.stopErr)
@@ -260,6 +287,7 @@ func (u *recoveryUseV2) RespondUse(ctx context.Context, request []byte) (
 	// Start authenticated this exact own declaration. The shared owner lock
 	// protects the owned handle; calling standby.Observe would recursively lock.
 	try.To(u.standby.service.Observe(ctx))
+
 	response := recoveryUseResponse(p, request)
 	sig := try.To1(
 		signRecoveryUse(u.signer, recoveryUseResponsePurposeV2, response),
@@ -267,6 +295,7 @@ func (u *recoveryUseV2) RespondUse(ctx context.Context, request []byte) (
 	raw := try.To1(wire.Marshal(signedRecoveryUseResponseV2{
 		Payload: response, Signature: sig}))
 	try.To(verifyRecoveryUseResponse(raw, response))
+
 	after.Response = raw
 	try.To(u.commit(ctx, before, after))
 	return bytes.Clone(raw), nil
@@ -278,11 +307,14 @@ func (u *recoveryUseV2) ReceiveUse(
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	r := u.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
 	assert.That(bytes.Equal(r.local, u.binding.Initiator), errRecoveryUse)
+
 	before := try.To1(u.snapshot())
 	assert.NotNil(before, errRecoveryUse)
 	assert.That(before.State == recoveryuse.Await, errRecoveryUse)
@@ -295,6 +327,7 @@ func (u *recoveryUseV2) ReceiveUse(
 			recoveryUseResponse(p, before.Request),
 		),
 	)
+
 	after := *before
 	after.State, after.Response = recoveryuse.Ready, response
 	return u.commit(ctx, before, after)
@@ -303,11 +336,14 @@ func (u *recoveryUseV2) ReceiveUse(
 func (u *recoveryUseV2) TimeoutUse(ctx context.Context) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	r := u.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	try.To(ctx.Err())
 	assert.That(bytes.Equal(r.local, u.binding.Initiator), errRecoveryUse)
+
 	before := try.To1(u.snapshot())
 	assert.NotNil(before, errRecoveryUse)
 	assert.That(before.State == recoveryuse.Await, errRecoveryUse)
@@ -327,13 +363,18 @@ func (u *recoveryUseV2) TimeoutUse(ctx context.Context) (err error) {
 func (u *recoveryUseV2) Read() (_ *recoveryuse.Record, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	r := u.permission.restore
+
+	r := u.node()
 	r.owner.Lock()
 	defer r.owner.Unlock()
+
 	assert.ThatNot(u.closed, errRecoveryUse)
+	try.To(u.inspectOriginal())
+
 	var record *recoveryuse.Record
 	try.To(r.destination.View(func(tx storage.ReadTx) (err error) {
 		defer err2.Handle(&err, nil)
+
 		record = try.To1(u.read(tx, false))
 		if record != nil && record.State != recoveryuse.Canceled {
 			try.To1(u.read(tx, true))
@@ -344,7 +385,8 @@ func (u *recoveryUseV2) Read() (_ *recoveryuse.Record, err error) {
 }
 
 func (u *recoveryUseV2) Close() {
-	u.permission.restore.owner.Lock()
-	defer u.permission.restore.owner.Unlock()
+	u.node().owner.Lock()
+	defer u.node().owner.Unlock()
+
 	u.closed, u.signer = true, nil
 }

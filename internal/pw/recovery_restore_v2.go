@@ -100,7 +100,7 @@ var inactiveForbiddenNamespaces = []string{
 	inactiveRecoveryNamespace, "wallet-established-pw-history-v2",
 	"wallet-identity-material-v1", "wallet-recovery-contacts-v1",
 	"wallet-activation-material-v1", "wallet-confirmed-baseline-v1",
-	recoveryuse.Key, recoveryMessageKey,
+	recoveryuse.Key, recoveryMessageKey, originalRecoveryContactsKey,
 }
 
 func requireInactiveDestination(tx storage.ReadTx) (err error) {
