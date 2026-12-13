@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +28,55 @@ import (
 	"github.com/lainio/ic/wallet"
 	"github.com/lainio/ic/wallet/vaultstore"
 )
+
+func TestStandbyActivationLiveCompositionV2(t *testing.T) {
+	for _, mode := range []string{"pending", "applied", "deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			defer assert.PushTester(t)()
+			f := newBaselineFixture(t, wallet.Requester, nil)
+			credential := newOwnerRecoveryCredential(t)
+			a := confirmedPermissionAccess(t, f, credential)
+			d := newRestoreDestination(t)
+			p := permissionRecoveryOperation(t, d, a, f.root, f.local,
+				wallet.Requester)
+			try.To(p.Restore(t.Context(), credential))
+			probe := newStandbyServiceProbe(t, f.candidate)
+			backend := netip.MustParseAddrPort("127.0.0.1:23456")
+			s := try.To1(newLiveStandbyActivationV2(p.restore, probe.client,
+				sha256.Sum256(credential), backend))
+			defer func() { assert.NoError(s.Close()) }()
+			if mode == "applied" {
+				try.To(p.Reauthorize(t.Context(), credential))
+			} else if mode == "deleted" {
+				try.To1(DeleteHeldLocal(d.vault, f.root, f.local))
+			}
+			f.destination.unchanged(t, func() {
+				d.unchanged(t, func() {
+					assert.Error(
+						s.Start(t.Context(), newOwnerRecoveryCredential(t)),
+					)
+					err := s.Start(t.Context(), credential)
+					if mode == "pending" {
+						assert.ErrorIs(err, torcontrol.ErrLive)
+					} else {
+						assert.Error(err)
+					}
+				})
+			})
+			assert.Equal(probe.imports.Load(), int64(0))
+			assert.Nil(s.service)
+			_, err := newLiveStandbyActivationV2(
+				p.restore,
+				probe.client,
+				sha256.Sum256(
+					credential,
+				),
+				netip.MustParseAddrPort("0.0.0.0:80"),
+			)
+			assert.Error(err)
+		})
+	}
+}
 
 // Explicit orchestration probe only; actual key possession/lifetime evidence
 // comes exclusively from TestStandbyActivationRealTorV2 below.

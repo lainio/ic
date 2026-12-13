@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,107 @@ import (
 	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 )
+
+func TestStandbyLivePrivateClient(t *testing.T) {
+	for _, mode := range []string{"live", "offline", "wrong ID", "wrong key"} {
+		t.Run(mode, func(t *testing.T) {
+			defer assert.PushTester(t)()
+			dir := t.TempDir()
+			try.To(os.Chmod(dir, 0700))
+			c := Client{
+				filepath.Join(dir, "control"),
+				filepath.Join(dir, "cookie"),
+			}
+			try.To(os.WriteFile(c.CookiePath, make([]byte, 32), 0600))
+			l := try.To1(net.Listen("unix", c.SocketPath))
+			defer l.Close()
+			try.To(os.Chmod(c.SocketPath, 0600))
+			host := testHost(1)
+			script := standbyScript(host)
+			script[1].reply = "250 DisableNetwork=0\r\n"
+			script[2].command = "ADD_ONION " + testToken +
+				" Port=80,127.0.0.1:23456"
+			switch mode {
+			case "offline":
+				script[1].reply = "250 DisableNetwork=1\r\n"
+				script = script[:2]
+			case "wrong ID":
+				script[2].reply = "250-ServiceID=" + testHost(2)[:56] +
+					"\r\n250 OK\r\n"
+				script = append(script[:3], cleanupScript(testHost(2))...)
+			case "wrong key":
+				script[2].reply = "551 rejected\r\n"
+				script = script[:3]
+			default:
+				script = append(script, presentScript(host))
+				script = append(script, cleanupScript(host)...)
+			}
+			done := make(chan error, 1)
+			go func() {
+				defer err2.Catch(func(err error) error {
+					done <- err
+					return nil
+				}, func(p any) { panic(p) })
+				conn := try.To1(l.Accept())
+				try.To(conn.SetDeadline(time.Now().Add(time.Second)))
+				try.To(serveScript(conn, script))
+				done <- nil
+			}()
+			s, err := c.StartLive(t.Context(), host, []byte(testToken),
+				netip.MustParseAddrPort("127.0.0.1:23456"))
+			if mode == "live" {
+				try.To(err)
+				try.To(s.Observe(t.Context()))
+				try.To(s.Close())
+			} else {
+				assert.Nil(s)
+				assert.Error(err)
+			}
+			assert.NoError(<-done)
+		})
+	}
+}
+
+func TestStandbyLiveBackendRefusals(t *testing.T) {
+	defer assert.PushTester(t)()
+	for _, target := range []string{"127.0.0.1:0", "127.0.0.2:80",
+		"0.0.0.0:80", "192.0.2.1:80", "[::1]:80", "[::ffff:127.0.0.1]:80"} {
+		_, err := (Client{}).StartLive(t.Context(), testHost(1),
+			[]byte(testToken), netip.MustParseAddrPort(target))
+		assert.ErrorIs(err, ErrLive)
+	}
+}
+
+func TestStandbyLiveCancellationAndCleanup(t *testing.T) {
+	defer assert.PushTester(t)()
+	host := testHost(1)
+	for _, canceled := range []bool{false, true} {
+		script := standbyScript(host)
+		script[1].reply = "250 DisableNetwork=0\r\n"
+		cleanup := cleanupScript(host)
+		if !canceled {
+			cleanup = []exchange{{cleanup[0].command, "551 failed\r\n"}}
+		}
+		script = append(script, cleanup...)
+		conn, done := standbyPipe(t, script)
+		ctx, cancel := context.WithCancel(t.Context())
+		if canceled {
+			conn = handoffStandbyConn{Conn: conn, cancel: cancel}
+		}
+		s, err := importStandby(ctx, conn, make([]byte, 32), host,
+			[]byte(testToken), "0", "127.0.0.1:8080")
+		cancel()
+		if canceled {
+			assert.Nil(s)
+			assert.ErrorIs(err, ErrControl)
+		} else {
+			try.To(err)
+			assert.ErrorIs(s.Close(), ErrCleanup)
+			assert.ErrorIs(s.Close(), ErrCleanup)
+		}
+		assert.NoError(<-done)
+	}
+}
 
 func standbyScript(host string) []exchange {
 	return append(prefixScript(), exchange{

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"net/netip"
 
 	"github.com/lainio/err2"
 	"github.com/lainio/err2/assert"
@@ -24,12 +25,29 @@ var errStandbyActivation = errors.New("standby activation refused")
 // provisioned into that Wallet access. Service Tor MUST be dedicated and separate
 // from Wallet verification Tor. No production call site or endpoint exists.
 type standbyActivationV2 struct {
-	restore    *inactiveBaselineRestoreV2
-	tor        torcontrol.Client
-	credential [sha256.Size]byte
-	service    *torcontrol.Standby
-	stopErr    error
-	closed     bool
+	restore     *inactiveBaselineRestoreV2
+	tor         torcontrol.Client
+	credential  [sha256.Size]byte
+	service     *torcontrol.Standby
+	stopErr     error
+	closed      bool
+	liveBackend netip.AddrPort
+}
+
+// newLiveStandbyActivationV2 fixes the sole live backend in trusted composition.
+// Requests cannot select the mode or destination. All Start guards are shared.
+func newLiveStandbyActivationV2(r *inactiveBaselineRestoreV2,
+	service torcontrol.Client, credentialDigest [sha256.Size]byte,
+	backend netip.AddrPort,
+) (_ *standbyActivationV2, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+	assert.That(backend.Addr() == netip.MustParseAddr("127.0.0.1"),
+		errStandbyActivation)
+	assert.That(backend.Port() != 0, errStandbyActivation)
+	s := try.To1(newStandbyActivationV2(r, service, credentialDigest))
+	s.liveBackend = backend
+	return s, nil
 }
 
 func newStandbyActivationV2(r *inactiveBaselineRestoreV2,
@@ -156,7 +174,12 @@ func (s *standbyActivationV2) Start(ctx context.Context,
 	try.To(wire.UnmarshalCanonical(&own, c.Contacts.OwnDeclaration))
 	try.To(ctx.Err())
 	// Start itself owns failure/panic cleanup. Assignment publishes only success.
-	s.service = try.To1(s.tor.Start(ctx, own.Payload.ServiceID, material.Token))
+	if s.liveBackend.IsValid() {
+		s.service = try.To1(s.tor.StartLive(ctx, own.Payload.ServiceID,
+			material.Token, s.liveBackend))
+	} else {
+		s.service = try.To1(s.tor.Start(ctx, own.Payload.ServiceID, material.Token))
+	}
 	return nil
 }
 

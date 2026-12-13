@@ -214,7 +214,7 @@ type usePair struct {
 	standby              *standbyActivationV2
 }
 
-func newRecoveryUsePair(
+func restoreRecoveryUsePair(
 	t *testing.T,
 	selected wallet.Role,
 	realTor bool,
@@ -224,7 +224,7 @@ func newRecoveryUsePair(
 	survivors, preLoss, legacy := recoveryUseBeforeLoss(t, selected, realTor)
 	f := &usePair{preLoss: preLoss, legacy: legacy}
 	if realTor {
-		f.verifier, f.service = startOfflineTor(t), startOfflineTor(t)
+		f.verifier = startOfflineTor(t)
 	}
 	for _, s := range survivors {
 		s.wallet.reopen(t)
@@ -263,6 +263,20 @@ func newRecoveryUsePair(
 		} else {
 			f.responder = e
 		}
+	}
+	return f
+}
+
+func newRecoveryUsePair(
+	t *testing.T,
+	selected wallet.Role,
+	realTor bool,
+) *usePair {
+	t.Helper()
+	defer assert.PushTester(t)()
+	f := restoreRecoveryUsePair(t, selected, realTor)
+	if realTor {
+		f.service = startOfflineTor(t)
 	}
 	r := f.responder
 	if realTor {

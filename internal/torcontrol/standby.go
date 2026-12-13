@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -14,7 +16,7 @@ import (
 	"github.com/lainio/err2/try"
 )
 
-// Standby owns one non-detached offline service and its control connection.
+// Standby owns one non-detached service and its control connection.
 // It retains no private token. Only Observe authenticates current local
 // presence; owning a handle proves neither presence nor reachability.
 // Trusted composition must use a dedicated Tor, separate from verification.
@@ -43,6 +45,42 @@ func (c Client) Start(ctx context.Context, hostname string, token []byte,
 
 func startStandby(ctx context.Context, conn net.Conn, cookie []byte,
 	hostname string, token []byte,
+) (_ *Standby, err error) {
+	return importStandby(ctx, conn, cookie, hostname, token,
+		"1", "127.0.0.1:8080")
+}
+
+var ErrLive = errors.New("torcontrol: explicit live configuration required")
+
+// StartLive is an explicit development publication path. Trusted composition
+// supplies the address of its already bound private IPv4 loopback listener.
+// It never changes Tor configuration or falls back to the offline path.
+func (c Client) StartLive(ctx context.Context, hostname string, token []byte,
+	backend netip.AddrPort,
+) (_ *Standby, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+	assert.That(backend.Addr() == netip.MustParseAddr("127.0.0.1"), ErrLive)
+	assert.That(backend.Port() != 0, ErrLive)
+	try.To(ValidateToken(token))
+	try.To(validateHostname([]byte(hostname)))
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	conn, cookie := try.To2(c.connect(ctx))
+	defer clear(cookie)
+	return importStandby(
+		ctx,
+		conn,
+		cookie,
+		hostname,
+		token,
+		"0",
+		backend.String(),
+	)
+}
+
+func importStandby(ctx context.Context, conn net.Conn, cookie []byte,
+	hostname string, token []byte, disabled, backend string,
 ) (_ *Standby, err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	s := &Standby{control: controller{conn,
@@ -74,10 +112,17 @@ func startStandby(ctx context.Context, conn net.Conn, cookie []byte,
 	hex.Encode(auth[len("AUTHENTICATE "):], cookie)
 	assert.Equal(len(try.To1(s.control.command(auth))), 0, ErrReply)
 	config := try.To1(s.control.command([]byte("GETCONF DisableNetwork")))
-	assert.Equal(len(config), 1, ErrOffline)
-	assert.That(bytes.Equal(config["DisableNetwork"], []byte("1")), ErrOffline)
+	modeErr := ErrOffline
+	if disabled == "0" {
+		modeErr = ErrLive
+	}
+	assert.Equal(len(config), 1, modeErr)
+	assert.That(
+		bytes.Equal(config["DisableNetwork"], []byte(disabled)),
+		modeErr,
+	)
 	command := append(append([]byte("ADD_ONION "), token...),
-		[]byte(" Port=80,127.0.0.1:8080")...)
+		[]byte(" Port=80,"+backend)...)
 	defer clear(command)
 	fields := try.To1(s.control.command(command))
 	defer clear(fields["PrivateKey"])
