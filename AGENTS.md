@@ -106,6 +106,11 @@ readability choice, not an optional stylistic preference.
   or test goroutine. Unexpected panics must not be silently swallowed;
   specify an explicit panic-handling policy.
 
+- Use `try.To*` or `try.Out*` to execute fallible operations.
+  Do not hide error-returning operations inside assertions merely
+  to translate their errors. Use assertions to express properties
+  and validation requirements.
+
 Reference implementation style: owner review commit `6e708e2`.
 Apply these rules to new and modified code, not unrelated legacy code.
 

@@ -62,10 +62,15 @@ type signedRecoveryUseResponseV2 struct {
 func decodeRecoveryUse(raw []byte, value any) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
+
 	assert.SNotEmpty(raw, errRecoveryUse)
 	assert.SShorter(raw, recoveryuse.MaxMessageBytes+1, errRecoveryUse)
-	assert.That(wire.DecMode.Unmarshal(raw, value) == nil, errRecoveryUse)
-	assert.That(bytes.Equal(raw, try.To1(wire.Marshal(value))), errRecoveryUse)
+
+	try.Out(wire.DecMode.Unmarshal(raw, value)).
+		Handle(func(error) error { return errRecoveryUse })
+
+	canonical := try.To1(wire.Marshal(value))
+	assert.That(bytes.Equal(raw, canonical), errRecoveryUse)
 	return nil
 }
 
