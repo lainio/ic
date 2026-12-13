@@ -135,6 +135,14 @@ func TestRecoveryUseLiveTorV2(t *testing.T) {
 	if os.Getenv("INTRO_TREE_LIVE_TOR") != "1" {
 		t.Skip("owner-only live Tor validation; opt-in unset")
 	}
+	exerciseRecoveryLiveFixture(t, false)
+}
+
+// Both owner tests share the exact original-loss, restoration, reachability,
+// authorization and bounded cleanup fixture. The opt-in is also checked by
+// startRecoveryLiveTor at every live process start.
+func exerciseRecoveryLiveFixture(t *testing.T, messages bool) {
+	t.Helper()
 	defer assert.PushTester(t)()
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
@@ -171,7 +179,13 @@ func TestRecoveryUseLiveTorV2(t *testing.T) {
 			e.survivor.wrapping, standby))
 		t.Cleanup(e.u.Close)
 	}
-	server := try.To1(recoveryhttp.NewServer(l, r.u.binding.Hostname, r.u))
+	var server *recoveryhttp.Server
+	if messages {
+		server = try.To1(recoveryhttp.NewMessageServer(l, r.u.binding.Hostname,
+			r.u, messageComponent(t, r)))
+	} else {
+		server = try.To1(recoveryhttp.NewServer(l, r.u.binding.Hostname, r.u))
+	}
 	challenge := make([]byte, 32)
 	try.To1(rand.Read(challenge))
 	protocol := server.Handler
@@ -195,6 +209,10 @@ func TestRecoveryUseLiveTorV2(t *testing.T) {
 	try.To(f.initiator.p.Reauthorize(ctx, f.initiator.survivor.credential))
 	probeRecoveryReachability(ctx, t, c, challenge, started)
 	exerciseLiveRecoveryUse(ctx, t, f, c, started)
+	if messages {
+		exerciseLiveRecoveryMessage(ctx, t, f, c)
+	}
+	c.Close()
 	try.To(f.standby.Close())
 	stopServer()
 	service.stop(t)

@@ -25,6 +25,7 @@ import (
 
 const (
 	Path           = "/peer/pw/recovery-use"
+	MessagePath    = "/peer/pw/recovery-message"
 	HealthPath     = "/peer/pw/recovery-health"
 	MediaType      = "application/cbor"
 	proxyAddress   = "recovery-proxy.invalid:1"
@@ -126,6 +127,19 @@ func (c *Client) Post(ctx context.Context, raw []byte) (_ []byte, err error) {
 	assert.SNotEmpty(raw, ErrInput)
 	assert.SShorter(raw, recoveryuse.MaxMessageBytes+1, ErrInput)
 	return c.exchange(ctx, http.MethodPost, Path, raw)
+}
+
+// PostMessage sends once to the fixed development message route. Its result
+// remains untrusted until the sender separately verifies and commits its ACK.
+func (c *Client) PostMessage(
+	ctx context.Context,
+	raw []byte,
+) (_ []byte, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+	assert.SNotEmpty(raw, ErrInput)
+	assert.SShorter(raw, recoveryuse.MaxMessageBytes+1, ErrInput)
+	return c.exchange(ctx, http.MethodPost, MessagePath, raw)
 }
 
 // Probe is a fixed read-only development readiness request. Only the owner test

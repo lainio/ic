@@ -35,6 +35,18 @@ func testHost() string {
 // One connection, one domain CONNECT, one HTTP request; errors reach the test.
 func proxyOnce(t *testing.T, reply, method string) (string, <-chan error) {
 	t.Helper()
+	path := Path
+	if method == "GET" {
+		path = HealthPath
+	}
+	return proxyOncePath(t, reply, method, path)
+}
+
+func proxyOncePath(
+	t *testing.T,
+	reply, method, route string,
+) (string, <-chan error) {
+	t.Helper()
 	defer assert.PushTester(t)()
 	dir := t.TempDir()
 	try.To(os.Chmod(dir, 0700))
@@ -66,11 +78,7 @@ func proxyOnce(t *testing.T, reply, method string) (string, <-chan error) {
 		req := try.To1(http.ReadRequest(bufio.NewReader(conn)))
 		defer req.Body.Close()
 		assert.That(req.Method == method && req.Host == testHost())
-		path := Path
-		if method == "GET" {
-			path = HealthPath
-		}
-		assert.That(req.RequestURI == path)
+		assert.That(req.RequestURI == route)
 		assert.That(req.Header.Get("Content-Type") == MediaType)
 		assert.That(req.Header.Get("Cookie") == "" &&
 			req.Header.Get("Authorization") == "" &&
@@ -100,52 +108,61 @@ func TestSOCKSExactDestinationAndResponseBounds(t *testing.T) {
 	t.Setenv("HTTP_PROXY", evil.URL)
 	t.Setenv("ALL_PROXY", evil.URL)
 	t.Setenv("HTTPS_PROXY", evil.URL)
-	for _, test := range []struct {
-		name, response string
-		success        bool
-	}{
-		{"ok", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
-			"Content-Length: 3\r\n\r\nabc", true},
-		{"refused", "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false},
-		{"redirect", "HTTP/1.1 307 Temporary Redirect\r\nLocation: " +
-			evil.URL + "\r\nContent-Length: 0\r\n\r\n", false},
-		{"media", "HTTP/1.1 200 OK\r\n" +
-			"Content-Type: application/cbor; charset=utf-8\r\n" +
-			"Content-Length: 3\r\n\r\nabc", false},
-		{"encoding", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
-			"Content-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc", false},
-		{"oversized", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
-			"Content-Length: 2049\r\n\r\n", false},
-		{"short", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
-			"Content-Length: 3\r\n\r\na", false},
-		{"trailers", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
-			"Transfer-Encoding: chunked\r\nTrailer: Private\r\n\r\n" +
-			"0\r\nPrivate: synthetic-sensitive\r\n\r\n", false},
-		{"header bounds", "HTTP/1.1 200 OK\r\nX-Private: " +
-			strings.Repeat("x", 5000) + "\r\n\r\n", false},
-		{"malformed", "synthetic-sensitive\r\n\r\n", false},
-		{"lost response", "", false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			defer assert.PushTester(t)()
-			socket, done := proxyOnce(t, test.response, "POST")
-			c := try.To1(NewClient(testHost(), socket))
-			defer c.Close()
-			raw, err := c.Post(t.Context(), []byte{1, 2, 3})
-			if test.success {
-				try.To(err)
-				assert.That(bytes.Equal(raw, []byte("abc")))
-			} else {
-				assert.Error(err)
-				assert.SNil(raw)
-				if test.name == "refused" {
-					assert.ErrorIs(err, ErrRefused)
+	for _, route := range []string{Path, MessagePath} {
+		for _, test := range []struct {
+			name, response string
+			success        bool
+		}{
+			{"ok", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
+				"Content-Length: 3\r\n\r\nabc", true},
+			{"refused", "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", false},
+			{"redirect", "HTTP/1.1 307 Temporary Redirect\r\nLocation: " +
+				evil.URL + "\r\nContent-Length: 0\r\n\r\n", false},
+			{"media", "HTTP/1.1 200 OK\r\n" +
+				"Content-Type: application/cbor; charset=utf-8\r\n" +
+				"Content-Length: 3\r\n\r\nabc", false},
+			{"encoding", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
+				"Content-Encoding: gzip\r\nContent-Length: 3\r\n\r\nabc", false},
+			{"oversized", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
+				"Content-Length: 2049\r\n\r\n", false},
+			{"short", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
+				"Content-Length: 3\r\n\r\na", false},
+			{"trailers", "HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n" +
+				"Transfer-Encoding: chunked\r\nTrailer: Private\r\n\r\n" +
+				"0\r\nPrivate: synthetic-sensitive\r\n\r\n", false},
+			{"header bounds", "HTTP/1.1 200 OK\r\nX-Private: " +
+				strings.Repeat("x", 5000) + "\r\n\r\n", false},
+			{"malformed", "synthetic-sensitive\r\n\r\n", false},
+			{"lost response", "", false},
+		} {
+			t.Run(route+"/"+test.name, func(t *testing.T) {
+				defer assert.PushTester(t)()
+				socket, done := proxyOncePath(t, test.response, "POST", route)
+				c := try.To1(NewClient(testHost(), socket))
+				defer c.Close()
+				var raw []byte
+				var err error
+				if route == MessagePath {
+					raw, err = c.PostMessage(t.Context(), []byte{1, 2, 3})
+				} else {
+					raw, err = c.Post(t.Context(), []byte{1, 2, 3})
 				}
-				assert.ThatNot(strings.Contains(err.Error(), "synthetic-sensitive"))
-			}
-			assert.NoError(<-done)
-		})
+				if test.success {
+					try.To(err)
+					assert.That(bytes.Equal(raw, []byte("abc")))
+				} else {
+					assert.Error(err)
+					assert.SNil(raw)
+					if test.name == "refused" {
+						assert.ErrorIs(err, ErrRefused)
+					}
+					assert.ThatNot(strings.Contains(err.Error(), "synthetic-sensitive"))
+				}
+				assert.NoError(<-done)
+			})
+		}
 	}
+
 	if envHits.Load() != 0 {
 		t.Fatal("environment proxy was used")
 	}
@@ -169,6 +186,8 @@ func TestMissingSOCKSCannotReachBackend(t *testing.T) {
 	try.To(l.Close())
 	defer c.Close()
 	_, err := c.Post(t.Context(), []byte{1})
+	assert.Error(err)
+	_, err = c.PostMessage(t.Context(), []byte{1})
 	assert.Error(err)
 	assert.Equal(hits.Load(), int32(0))
 	_, err = NewClient(strings.TrimPrefix(backend.URL, "http://"), socket)
@@ -400,4 +419,72 @@ func TestSOCKSPrivateSocketAndParent(t *testing.T) {
 	try.To(os.Chmod(dir, 0755))
 	_, err = NewClient(testHost(), socket)
 	assert.ErrorIs(err, ErrConfiguration)
+}
+
+func (p *responderProbe) Accept(
+	ctx context.Context,
+	raw []byte,
+) ([]byte, error) {
+	return p.RespondUse(ctx, raw)
+}
+
+func TestMessageRouteAdmission(t *testing.T) {
+	defer assert.PushTester(t)()
+	l := try.To1(Bind(t.Context()))
+	defer l.Close()
+	use, message := &responderProbe{}, &responderProbe{}
+	for _, configured := range []bool{false, true} {
+		s := try.To1(NewServer(l, testHost(), use))
+		if configured {
+			s = try.To1(NewMessageServer(l, testHost(), use, message))
+		}
+		for _, mode := range []string{
+			"ok", "method", "host", "query", "alias", "media", "oversized",
+			"empty", "encoding", "auth", "refuse",
+		} {
+			message.calls, message.fail = 0, false
+			req := httptest.NewRequest(
+				"POST",
+				MessagePath,
+				bytes.NewReader([]byte{1, 2, 3}),
+			)
+			req.Host = testHost()
+			req.Header.Set("Content-Type", MediaType)
+			switch mode {
+			case "method":
+				req.Method = "GET"
+			case "host":
+				req.Host += ":80"
+			case "query":
+				req.RequestURI += "?x=1"
+			case "alias":
+				req.RequestURI += "/"
+			case "media":
+				req.Header.Set("Content-Type", "text/plain")
+			case "oversized":
+				req.ContentLength = 2049
+			case "empty":
+				req.ContentLength = 0
+			case "encoding":
+				req.Header.Set("Content-Encoding", "gzip")
+			case "auth":
+				req.Header.Set("Authorization", "synthetic-private-marker")
+			case "refuse":
+				message.fail = true
+			}
+			w := httptest.NewRecorder()
+			s.Handler.ServeHTTP(w, req)
+			assert.Equal(use.calls, 0)
+			if configured && mode == "ok" {
+				assert.Equal(w.Code, 200)
+				assert.Equal(message.calls, 1)
+			} else {
+				assert.Equal(w.Code, 403)
+				assert.Equal(w.Body.Len(), 0)
+				if !configured || mode != "refuse" {
+					assert.Equal(message.calls, 0)
+				}
+			}
+		}
+	}
 }
