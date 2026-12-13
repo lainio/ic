@@ -15,6 +15,7 @@ import (
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/pw/internal/recoveryhttp"
 	"github.com/lainio/ic/wallet"
+	"github.com/lainio/ic/wallet/vaultstore"
 )
 
 // Owner-only disposable public-network acceptance. There is no byte-delivery
@@ -77,6 +78,9 @@ func TestOriginalPeerRecoveryLiveTorV2(t *testing.T) {
 	assert.ErrorIs(err, recoveryhttp.ErrRefused)
 	r.state(t, "")
 	try.To(r.p.Reauthorize(ctx, r.survivor.credential))
+	store := try.To1(vaultstore.New(r.survivor.wallet.vault))
+	protectedBefore := try.To1(store.ReadPermissionBaselineState(ctx))
+	defer protectedBefore.Clear()
 	try.To(r.survivor.wallet.db.Close())
 	response0 := try.To1(c.Post(ctx, request0))
 	p0 := try.To1(verifyRecoveryUseRequest(request0, f.u.binding))
@@ -118,8 +122,17 @@ func TestOriginalPeerRecoveryLiveTorV2(t *testing.T) {
 	service.stop(t)
 	clientTor.stop(t)
 	f.verifier.stop(t)
-	r.survivor.wallet.reopen(t)
 	f.checkFrame(t)
+
+	r.survivor.wallet.reopen(t)
+	store = try.To1(vaultstore.New(r.survivor.wallet.vault))
+	after := try.To1(store.ReadPermissionBaselineState(ctx))
+	defer after.Clear()
+
+	assert.That(after.Base.Candidate.Equal(protectedBefore.Base.Candidate))
+	assert.That(*after.Base.Marker == *protectedBefore.Base.Marker)
+	assert.That(after.Record.Equal(*protectedBefore.Record))
+	assert.Equal(r.survivor.wallet.lease.remaining.Load(), f.walletRemaining)
 	t.Logf("phase=cleanup service-deleted=true children-reaped=true "+
 		"directories-removed=true elapsed=%s",
 		time.Since(started).Round(time.Second))
