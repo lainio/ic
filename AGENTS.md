@@ -132,11 +132,28 @@ By using generics based `AsType` you can avoid temp variable. In the example
   and exact-sentinel tests. Work in small, tested behavioral increments.
   Prefer focused positive/negative tests and executable examples over prose;
   examples may annotate errors and use normal assertion messages.
-- Separate meaningful phases with readable blank lines; keep acquisition and
-  cleanup together. Neither compress everything nor separate every statement.
+
+- Treat vertical whitespace as part of the code's semantic structure.
+  Organize function bodies into logical paragraphs, with blank lines
+  separating distinct responsibilities or phases.
+
+  Typical phases include error-handling setup, input validation,
+  resource acquisition, computation, state mutation, and returning
+  results. Keep closely related statements together, including
+  resource acquisition and its associated cleanup.
+
+- Optimize code for fast human comprehension and review.
+  A reader should be able to identify the major phases of a function
+  by skimming its visual structure.
+
+- Explicitly review vertical whitespace and semantic grouping in all
+  new and modified code before completing a task. Passing gofmt and
+  lint does not establish readability.
+
 - Use `gofmt` and approximately 80-column semantic wrapping. Use installed
   `golines` only on touched files if needed. Run `make lint` before and after
   changes; never reformat the repository or loosen lint to obtain a green run.
+
 - Markdown uses inline code, semantic wrapping, and tilde fences.
   Preserve intended behavior; avoid unrelated formatting or legacy cleanup.
 
