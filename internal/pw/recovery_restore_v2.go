@@ -72,13 +72,8 @@ func (r *inactiveBaselineRestoreV2) RestoreInactiveBaselineV2(
 	assert.Equal(c.History.Role, r.role, errInactiveBaseline)
 	try.To((HistoryVerifierV2{}).VerifyEstablishedPWHistoryV2(r.root, r.local,
 		c.History))
-	material := inactiveRecoveryMaterial{Version: 1,
-		Identity: c.Identity.WrappedRecord, Own: c.Contacts.OwnDeclaration,
-		Peer: c.Contacts.PeerDeclaration, Token: c.Activation.Token}
-	raw := try.Out1(wire.Marshal(material)).
-		Handle(func(error) error { return errInactiveBaseline }).Val1
+	raw := try.To1(encodeInactiveBaseline(c))
 	defer clear(raw)
-	assert.SShorter(raw, maxInactiveRecoveryBytes+1, errInactiveBaseline)
 	try.To(ctx.Err())
 	return r.destination.Update(func(tx storage.WriteTx) (err error) {
 		defer err2.Handle(&err, nil)
@@ -177,4 +172,20 @@ func decodeInactiveRecoveryMaterial(raw []byte) (
 	}
 	try.To((wallet.ActivationMaterial{Token: m.Token}).Validate())
 	return m, nil
+}
+
+func encodeInactiveBaseline(
+	c wallet.BaselineRecoveryCandidate,
+) (_ []byte, err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	var raw []byte
+	defer err2.Handle(&err, err2.Err(func(error) { clear(raw) }),
+		func(p any) { clear(raw); panic(p) })
+	material := inactiveRecoveryMaterial{Version: 1,
+		Identity: c.Identity.WrappedRecord, Own: c.Contacts.OwnDeclaration,
+		Peer: c.Contacts.PeerDeclaration, Token: c.Activation.Token}
+	raw = try.Out1(wire.Marshal(material)).
+		Handle(func(error) error { return errInactiveBaseline }).Val1
+	assert.SShorter(raw, maxInactiveRecoveryBytes+1, errInactiveBaseline)
+	return raw, nil
 }

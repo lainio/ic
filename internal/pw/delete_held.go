@@ -10,6 +10,7 @@ import (
 	"github.com/lainio/ic/internal/core/wire"
 	"github.com/lainio/ic/key"
 	"github.com/lainio/ic/storage"
+	"github.com/lainio/ic/wallet"
 )
 
 var (
@@ -32,7 +33,10 @@ var (
 // There is no signer, current ad/expiry, device or policy requirement. True is
 // returned only after commit. Valid absence aborts without writes or encryption
 // spending; corrupt/partial state is never repaired or treated as empty. Existing
-// accepted history prevents resurrection; no tombstone or Deny is added.
+// accepted history prevents resurrection; no general tombstone or Deny is added.
+// For the fixed restored permission profile, true means local deletion committed
+// even if Pending was unheld. Pending/Applied becomes terminal Deleted in the
+// same Update as holding removal; exact repeats return false.
 func DeleteHeldLocal(vault *storage.Vault, root, local key.Public,
 ) (_ bool, err error) {
 	defer assert.PushAsserter(assert.Plain)()
@@ -55,6 +59,7 @@ func deleteHeldInTx(tx storage.WriteTx, root, local key.Public) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
 
+	permission := try.To1(readInactivePermission(tx))
 	row, issued := try.To2(readInvitation(tx, root, local))
 	attempt, attempting := try.To2(tx.Get([]byte(attemptKey)))
 	history, accepted := try.To2(tx.Get([]byte(acceptedKey)))
@@ -71,11 +76,26 @@ func deleteHeldInTx(tx storage.WriteTx, root, local key.Public) (err error) {
 	if try.To1(hasV2History(history, attempt)) {
 		saved := try.To1(readLocalHistoryV2(tx, root, local, attempting))
 		assert.That(saved.version == 2, ErrDeleteHeld)
+		if permission != nil {
+			role := wallet.Target
+			if attempting {
+				role = wallet.Requester
+			}
+			return deleteRecoveredPermission(
+				tx,
+				root,
+				local,
+				role,
+				permission,
+				saved.held,
+			)
+		}
 		if !saved.held {
 			return errHeldUnchanged
 		}
 		return tx.Delete([]byte(heldKey))
 	}
+	assert.Nil(permission, ErrDeleteHeld)
 	if !accepted {
 		assert.That(!held && !using && !seen, ErrDeleteHeld)
 		if attempting {

@@ -56,13 +56,7 @@ func (a *BaselineRestoreAccess) ReleaseConfirmedBaseline(ctx context.Context,
 			panic(p) // Cleanup must not swallow unexpected verifier panics.
 		})
 	try.To(ctx.Err())
-	assert.NotNil(a, ErrRestoreAuthorization)
-	assert.NotNil(a.baseline, ErrRestoreAuthorization)
-	assert.SLen(credential, sha256.Size, ErrRestoreAuthorization)
-	digest := sha256.Sum256(credential)
-	defer clear(digest[:])
-	assert.That(subtle.ConstantTimeCompare(digest[:], a.credentialDigest[:]) == 1,
-		ErrRestoreAuthorization)
+	try.To(a.authorize(credential))
 
 	// Clear partial values even if a trusted port returns material with an error.
 	var readErr error
@@ -74,4 +68,21 @@ func (a *BaselineRestoreAccess) ReleaseConfirmedBaseline(ctx context.Context,
 	try.To(ctx.Err())
 	// Transfer ownership without retaining a second private-material copy.
 	return s.Candidate, nil
+}
+
+func (a *BaselineRestoreAccess) authorize(credential []byte) (err error) {
+	defer assert.PushAsserter(assert.Plain)()
+	defer err2.Handle(&err, nil)
+	assert.NotNil(a, ErrRestoreAuthorization)
+	assert.NotNil(a.baseline, ErrRestoreAuthorization)
+	assert.SLen(credential, sha256.Size, ErrRestoreAuthorization)
+
+	digest := sha256.Sum256(credential)
+	defer clear(digest[:])
+	assert.That(
+		subtle.ConstantTimeCompare(digest[:], a.credentialDigest[:]) == 1,
+		ErrRestoreAuthorization,
+	)
+
+	return nil
 }

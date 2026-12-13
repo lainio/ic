@@ -125,6 +125,20 @@ func (s *standbyActivationV2) Start(ctx context.Context,
 		try.To(ns.Each(func(k, raw []byte) (err error) {
 			defer clear(raw)
 			defer err2.Handle(&err, nil)
+			if string(k) == inactivePermissionKey {
+				record := try.To1(readInactivePermission(tx))
+				assert.NotNil(record, errStandbyActivation)
+				assert.That(
+					record.State == recoveryPending,
+					errStandbyActivation,
+				)
+				_, staged := try.To2(
+					validateInactivePermission(tx, r.root, r.local,
+						r.role, *record),
+				)
+				defer staged.clear()
+				return nil
+			}
 			assert.That(string(k) == inactiveRecoveryKey, errStandbyActivation)
 			return nil
 		}))
