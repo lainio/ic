@@ -10,6 +10,7 @@ import (
 	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/core/wire"
+	"github.com/lainio/ic/internal/recoveryuse"
 	"github.com/lainio/ic/key"
 	"github.com/lainio/ic/storage"
 	"github.com/lainio/ic/wallet"
@@ -99,6 +100,7 @@ var inactiveForbiddenNamespaces = []string{
 	inactiveRecoveryNamespace, "wallet-established-pw-history-v2",
 	"wallet-identity-material-v1", "wallet-recovery-contacts-v1",
 	"wallet-activation-material-v1", "wallet-confirmed-baseline-v1",
+	recoveryuse.Key,
 }
 
 func requireInactiveDestination(tx storage.ReadTx) (err error) {

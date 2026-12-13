@@ -1,5 +1,6 @@
-// Package policy implements only the durable local Deny-set projection of V19
-// DenyPeer/AllowPeer. No PW, trust, ad, device, or introduction state is changed.
+// Package policy implements the durable local Deny-set projection of V19
+// DenyPeer/AllowPeer and scoped atomic cancellation of development recovery use.
+// Holding, trust, ad, device, and introduction state are unchanged.
 package policy
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/lainio/err2/assert"
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/core/wire"
+	"github.com/lainio/ic/internal/recoveryuse"
 	"github.com/lainio/ic/key"
 	"github.com/lainio/ic/storage"
 )
@@ -55,10 +57,11 @@ type deniedPeers struct {
 // operate this policy. Inputs are copied; callers must not mutate them during
 // the call. There is no signing, network I/O, or corresponding remote mutation.
 //
-// This is ONLY the local Deny-set projection, not full DenyPeer refinement:
-// no modeled live PW pipe exists here yet. A later operational DenyPeer with
-// existing live PW MUST atomically close that pipe while preserving reusable
-// PWHeld, trust, and ad evidence. Do not compose this call with a later close.
+// This is not full DenyPeer refinement. Development recovery observations are
+// atomically canceled; no modeled live PW pipe exists here yet. A later
+// DenyPeer with existing live PW MUST atomically close that pipe while
+// preserving reusable PWHeld, trust, and ad evidence. Do not compose this call
+// with a later close.
 func DenyLocal(
 	vault *storage.Vault,
 	root, local, peer key.Public,
@@ -162,7 +165,16 @@ func changeDenied(tx storage.WriteTx, root, local, peer key.Public,
 		peer,
 		func(a, b key.Public) int { return bytes.Compare(a, b) },
 	)
+	// Same security transaction; terminal cancellation cannot be undone by
+	// Allow. The caller shares the recovery owner's mutation/lifecycle lock.
+	canceled := false
+	if deny {
+		canceled = try.To1(recoveryuse.CancelInTx(tx, root, local, peer))
+	}
 	if found == deny {
+		if canceled {
+			return nil
+		}
 		return errUnchanged // Roll back backend bookkeeping as well.
 	}
 	if deny {

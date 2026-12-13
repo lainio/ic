@@ -9,6 +9,7 @@ import (
 	"github.com/lainio/err2/try"
 	"github.com/lainio/ic/internal/core/wire"
 	"github.com/lainio/ic/internal/policy"
+	"github.com/lainio/ic/internal/recoveryuse"
 	"github.com/lainio/ic/key"
 	"github.com/lainio/ic/storage"
 	"github.com/lainio/ic/wallet"
@@ -270,9 +271,17 @@ func deleteRecoveredPermission(tx storage.WriteTx, root, local key.Public,
 ) (err error) {
 	defer assert.PushAsserter(assert.Plain)()
 	defer err2.Handle(&err, nil)
-	_, material := try.To2(validateInactivePermission(tx, root, local, role,
+	h, material := try.To2(validateInactivePermission(tx, root, local, role,
 		*record))
 	defer material.clear()
+	history := try.To1(decodeHistoryRecord(h.AcceptedRecord))
+	var request SignedEstablishmentV2
+	try.To(wire.UnmarshalCanonical(&request, history.Request))
+	peer := request.Payload.Requester
+	if role == wallet.Requester {
+		peer = request.Payload.Target
+	}
+	try.To1(recoveryuse.CancelInTx(tx, root, local, peer))
 	if record.State == recoveryDeleted {
 		assert.ThatNot(held, errInactiveBaseline)
 		return errHeldUnchanged
